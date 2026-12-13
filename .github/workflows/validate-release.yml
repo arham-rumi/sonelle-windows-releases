@@ -39,7 +39,11 @@ jobs:
           set -euo pipefail
           version="$(python3 scripts/validate_release.py --tag "$RELEASE_TAG" --print-version)"
           mkdir -p "$RUNNER_TEMP/sonelle-assets"
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RUNNER_TEMP/sonelle-release.json"
+          # An unpublished draft may not have a Git tag yet. Resolve it from
+          # the authenticated release list instead of the tag-only endpoint.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.RELEASE_TAG)' \
+            > "$RUNNER_TEMP/sonelle-release.json"
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --dir "$RUNNER_TEMP/sonelle-assets" \
             --pattern "Sonelle-Setup-$version.exe" \
