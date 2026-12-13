@@ -1,0 +1,84 @@
+name: Validate Sonelle release
+
+# Validation only. This workflow cannot create, edit or publish releases.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Exact release tag, for example v1.6.16'
+        type: string
+        required: true
+      verify_latest:
+        description: 'Also require this published version at releases/latest'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sonelle-release-validation
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'arham-rumi/sonelle-windows-releases'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out release-channel tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate version and download the four exact assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="$(python3 scripts/validate_release.py --tag "$RELEASE_TAG" --print-version)"
+          mkdir -p "$RUNNER_TEMP/sonelle-assets"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RUNNER_TEMP/sonelle-release.json"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/sonelle-assets" \
+            --pattern "Sonelle-Setup-$version.exe" \
+            --pattern "Sonelle-Sources-Notices-$version.zip" \
+            --pattern "Sonelle-Setup-$version.exe.sha256" \
+            --pattern "Sonelle-Sources-Notices-$version.zip.sha256"
+      - name: Check matched artifacts and GitHub SHA-256 digests
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/validate_release.py --tag "$RELEASE_TAG" \
+            --assets-dir "$RUNNER_TEMP/sonelle-assets" \
+            --github-metadata "$RUNNER_TEMP/sonelle-release.json" --allow-draft \
+            > "$RUNNER_TEMP/sonelle-validation.json"
+          cat "$RUNNER_TEMP/sonelle-validation.json"
+      - name: Check the updater's Latest endpoint when requested
+        if: inputs.verify_latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          visibility="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.visibility')"
+          test "$visibility" = public
+          # Match the app: Latest must also be readable without authentication.
+          curl --fail --silent --show-error --proto '=https' \
+            --header 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" \
+            > "$RUNNER_TEMP/sonelle-latest.json"
+          python3 scripts/validate_release.py --tag "$RELEASE_TAG" \
+            --assets-dir "$RUNNER_TEMP/sonelle-assets" \
+            --github-metadata "$RUNNER_TEMP/sonelle-latest.json"
+      - name: Record validation result
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          printf 'Sonelle asset validation passed for %s. No signing or publication was performed.\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Drafts remain invisible to the app. Publication, Latest selection and recorded source/publisher review remain separate decisions.\n' >> "$GITHUB_STEP_SUMMARY"

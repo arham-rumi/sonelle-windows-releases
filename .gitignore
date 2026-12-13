@@ -1,0 +1,7 @@
+# Upload binaries as GitHub release assets, never as Git repository files.
+*.exe
+*.zip
+*.sha256
+__pycache__/
+*.pyc
+artifacts/
