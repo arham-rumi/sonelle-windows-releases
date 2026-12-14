@@ -10,7 +10,6 @@ import re
 import stat
 import struct
 import sys
-import tomllib
 from zipfile import BadZipFile, ZipFile
 
 REPOSITORY = "arham-rumi/sonelle-windows-releases"
@@ -74,17 +73,25 @@ def verify_companion(path: Path, version: str, installer: dict) -> dict:
             safe_member(item.filename)
             if item.is_dir() or stat.S_ISLNK(item.external_attr >> 16) or item.flag_bits & 1:
                 raise ValueError("The companion must contain ordinary unencrypted files.")
-        for name in ("release.json", "payload.json", "sonelle/pyproject.toml"):
+        allowed_roots = {"upstream", "local-build", "published", "notices", "materials"}
+        if any(name not in {"release.json", "payload.json", "README.txt"}
+               and PurePosixPath(name).parts[0] not in allowed_roots for name in names):
+            raise ValueError("The companion contains an unapproved tree or private application source.")
+        if "notices/librosa-fallback-source.py" in names:
+            raise ValueError("The companion contains private application implementation.")
+        for name in ("release.json", "payload.json", "materials/release-materials.lock.json"):
             if archive.getinfo(name).file_size > MAX_JSON_BYTES:
                 raise ValueError("A companion metadata member is too large.")
         release = read_json(archive.read("release.json"))
+        if release.get("schema_version") != 2 or release.get("application_source_included") is not False:
+            raise ValueError("A source-private schema 2 companion is required.")
         if (release.get("version") != version or release.get("installer") != installer["name"]
                 or release.get("installer_bytes") != installer["bytes"]
                 or release.get("installer_sha256") != installer["sha256"]):
             raise ValueError("The companion does not match this installer and version.")
-        project = tomllib.loads(archive.read("sonelle/pyproject.toml").decode("utf-8"))
-        if project.get("project", {}).get("version") != version:
-            raise ValueError("The companion's application source has a different version.")
+        materials = read_json(archive.read("materials/release-materials.lock.json"))
+        if materials.get("application_version") != version:
+            raise ValueError("The companion's reviewed materials have a different version.")
         entries = release.get("files")
         if not isinstance(entries, list):
             raise ValueError("The companion has no file inventory.")
@@ -115,7 +122,7 @@ def verify_companion(path: Path, version: str, installer: dict) -> dict:
         files = payload.get("files")
         if not isinstance(files, list) or not any(isinstance(item, dict) and item.get("path") == "sonelle.exe" for item in files):
             raise ValueError("The companion has no application payload inventory.")
-        lock_name = "sonelle/installer/release-materials.lock.json"
+        lock_name = "materials/release-materials.lock.json"
         if release.get("release_materials_sha256") != hashlib.sha256(archive.read(lock_name)).hexdigest():
             raise ValueError("The companion's source-material lock digest does not match.")
         return {"zip_entries": len(infos), "payload_files": len(files),
